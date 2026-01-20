@@ -11,7 +11,7 @@ from temporalio.common import RetryPolicy
 from datetime import timedelta
 
 retry_policy = RetryPolicy(
-    max_attempts=3,                        # Retry up to 3 times
+    maximum_attempts=3,                        # Retry up to 3 times
     initial_interval=timedelta(seconds=1), # Wait 1s after first failure
     backoff_coefficient=2.0,               # Double wait time each retry
     maximum_interval=timedelta(seconds=60),# Cap max wait at 60s
@@ -34,7 +34,7 @@ Attempt 2: Start → Fail
            ↓ wait 2s
 Attempt 3: Start → Fail
            ↓
-           GIVE UP (max_attempts=3 reached)
+           GIVE UP (maximum_attempts=3 reached)
 ```
 
 **Total wait time:** 1s + 2s = 3 seconds (plus activity execution time)
@@ -47,7 +47,7 @@ For quick operations or when retries are expensive:
 
 ```python
 RetryPolicy(
-    max_attempts=2,  # Only retry once
+    maximum_attempts=2,  # Only retry once
     initial_interval=timedelta(seconds=0.5),
     backoff_coefficient=1.0,  # No backoff
 )
@@ -59,7 +59,7 @@ For most workflows:
 
 ```python
 RetryPolicy(
-    max_attempts=3,
+    maximum_attempts=3,
     initial_interval=timedelta(seconds=1),
     backoff_coefficient=2.0,
     maximum_interval=timedelta(seconds=60),
@@ -72,7 +72,7 @@ For critical operations:
 
 ```python
 RetryPolicy(
-    max_attempts=5,
+    maximum_attempts=5,
     initial_interval=timedelta(seconds=0.5),
     backoff_coefficient=2.0,
     maximum_interval=timedelta(seconds=120),
@@ -85,7 +85,7 @@ Some errors should never be retried:
 
 ```python
 RetryPolicy(
-    max_attempts=3,
+    maximum_attempts=3,
     initial_interval=timedelta(seconds=1),
     backoff_coefficient=2.0,
     # Don't retry these specific errors
@@ -214,7 +214,7 @@ class RobustWorkflow:
                     args=[task.task_id],
                     schedule_to_close_timeout=timedelta(seconds=30),
                     retry_policy=RetryPolicy(
-                        max_attempts=3,
+                        maximum_attempts=3,
                         initial_interval=timedelta(seconds=1),
                         backoff_coefficient=2.0,
                     ),
@@ -280,7 +280,7 @@ class SmartErrorWorkflow:
                     args=[task.task_id],
                     schedule_to_close_timeout=timedelta(seconds=30),
                     retry_policy=RetryPolicy(
-                        max_attempts=3,
+                        maximum_attempts=3,
                         initial_interval=timedelta(seconds=1),
                         backoff_coefficient=2.0,
                         non_retryable_error_types=["ValueError"],

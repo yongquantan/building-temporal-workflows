@@ -195,7 +195,7 @@ async def my_activity(data):
 
 # Use non_retryable_error_types
 retry_policy=RetryPolicy(
-    max_attempts=3,
+    maximum_attempts=3,
     non_retryable_error_types=["ValueError", "AuthError"],
 )
 

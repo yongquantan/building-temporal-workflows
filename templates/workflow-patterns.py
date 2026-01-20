@@ -196,7 +196,7 @@ class RobustWorkflow:
                     args=[name],
                     schedule_to_close_timeout=timedelta(seconds=30),
                     retry_policy=RetryPolicy(
-                        max_attempts=3,
+                        maximum_attempts=3,
                         initial_interval=timedelta(seconds=1),
                         backoff_coefficient=2.0,
                     ),

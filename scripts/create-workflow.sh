@@ -157,7 +157,7 @@ class TaskSchedulerWorkflow:
         results = {}
         completed = set()
         retry_policy = RetryPolicy(
-            max_attempts=3,
+            maximum_attempts=3,
             initial_interval=timedelta(seconds=1),
             backoff_coefficient=2.0,
             maximum_interval=timedelta(seconds=60),

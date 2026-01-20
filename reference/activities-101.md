@@ -205,9 +205,9 @@ async def process_batch(items: List[str]) -> Dict[str, str]:
 
 ```python
 @activity.defn
-async def poll_status(job_id: str, max_attempts: int = 10) -> str:
+async def poll_status(job_id: str, maximum_attempts: int = 10) -> str:
     """Poll external system until job completes."""
-    for attempt in range(max_attempts):
+    for attempt in range(maximum_attempts):
         status = check_job_status(job_id)
         
         if status == "complete":

@@ -200,7 +200,7 @@ async def process_item(item: str) -> str:
 # ============================================================================
 
 @activity.defn
-async def poll_until_ready(job_id: str, max_attempts: int = 10) -> str:
+async def poll_until_ready(job_id: str, maximum_attempts: int = 10) -> str:
     """
     Poll external system until job completes.
     
@@ -211,7 +211,7 @@ async def poll_until_ready(job_id: str, max_attempts: int = 10) -> str:
     
     logger.info(f"Polling job {job_id} (attempt {attempt})")
     
-    for poll_attempt in range(max_attempts):
+    for poll_attempt in range(maximum_attempts):
         try:
             status = await check_job_status(job_id)
             
@@ -225,14 +225,14 @@ async def poll_until_ready(job_id: str, max_attempts: int = 10) -> str:
             
             else:
                 # Still running
-                logger.debug(f"Job still running (poll {poll_attempt + 1}/{max_attempts})")
+                logger.debug(f"Job still running (poll {poll_attempt + 1}/{maximum_attempts})")
                 
-                if poll_attempt < max_attempts - 1:
+                if poll_attempt < maximum_attempts - 1:
                     # Wait before next poll
                     await asyncio.sleep(5)
         
         except Exception as e:
-            if poll_attempt < max_attempts - 1:
+            if poll_attempt < maximum_attempts - 1:
                 logger.warning(f"Poll failed: {e}, retrying...")
                 await asyncio.sleep(5)
             else:
