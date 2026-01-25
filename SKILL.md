@@ -62,6 +62,7 @@ class MyWorkflow:
 
 ### 3. Run the Worker
 
+**Worker code** (`worker.py`):
 ```python
 from temporalio.client import Client
 from temporalio.worker import Worker
@@ -78,6 +79,21 @@ async def main():
         print("Worker running. Submit workflows with starter.py")
         # Worker polls for work until interrupted
 ```
+
+**Start the worker**:
+```bash
+# Load environment variables (required if activities use external APIs)
+source .venv/bin/activate
+set -a && source .env && set +a
+
+# macOS: Also set SSL cert path
+SSL_CERT_FILE=$(python3 -m certifi) python -m your_module.worker
+
+# Linux/Production: Just run
+python -m your_module.worker
+```
+
+**Why load `.env`?** Some libraries (like BAML CLI) read env vars directly instead of through pydantic-settings.
 
 See `reference/workflows-101.md` for detailed walkthrough.
 
@@ -124,6 +140,51 @@ class GoodWorkflow:
         if choice:
             await workflow.execute_activity(...)
 ```
+
+### Pydantic and Workflow Sandbox
+
+**Workflows run in a sandbox** that restricts imports to ensure determinism. Pydantic models can break this because:
+- Pydantic uses `annotated_types` and other modules blocked by sandbox
+- Pydantic's internal state mutations can cause non-determinism on replay
+
+**Best Practice**: Keep Pydantic in activities only, use `dict` or `dataclass` in workflows.
+
+```python
+# ❌ DON'T: Pydantic in workflows (sandbox errors, replay issues)
+from compound_api.models import MyPydanticModel  # Breaks sandbox!
+
+@workflow.defn
+class BadWorkflow:
+    @workflow.run
+    async def run(self, request_data: dict) -> dict:
+        request = MyPydanticModel.model_validate(request_data)  # ❌
+        ...
+
+# ✅ DO: Pydantic validation at activity boundary only
+@workflow.defn
+class GoodWorkflow:
+    """Workflow uses only dict/primitives."""
+    @workflow.run
+    async def run(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
+        # Pass raw dicts to activities
+        result = await workflow.execute_activity(
+            my_activity,
+            args=[request_data],
+            schedule_to_close_timeout=timedelta(seconds=60),
+        )
+        return {"status": "done", "result": result}
+
+@activity.defn
+async def my_activity(request_data: dict) -> dict:
+    # Pydantic validation happens here, at I/O boundary
+    request = MyPydanticModel.model_validate(request_data)
+    result = await do_work(request)
+    return result.model_dump()  # Return dict, not Pydantic model
+```
+
+**Alternatives** (if you must use Pydantic in workflows):
+1. **Custom Pydantic converter** (SDK >= v1.10.0): Use `pydantic_converter` sample
+2. **Passthrough modules** (not recommended): Bypasses sandbox checks, risks replay issues
 
 ### Dependency Management
 
@@ -191,9 +252,64 @@ class ParallelWorkflow:
 
 See `reference/workflows-101.md` for detailed implementation.
 
-### 4. Error Handling with Dead-Letter Queue
+### 4. Idempotent Caching (Hash-Based Workflow IDs)
+
+Prevent duplicate executions and return cached results for identical requests:
 
 ```python
+import hashlib
+import json
+from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+
+def _workflow_id(request: dict) -> str:
+    """Generate deterministic workflow ID from request payload."""
+    payload = json.dumps(request, sort_keys=True).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    return f"my-workflow:{digest}"
+
+async def execute_or_cache(client, request: dict):
+    workflow_id = _workflow_id(request)
+    
+    try:
+        handle = await client.start_workflow(
+            MyWorkflow.run,
+            request,
+            id=workflow_id,
+            task_queue="my-queue",
+            # REJECT_DUPLICATE: Don't re-run if workflow already completed
+            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+            # USE_EXISTING: Attach to running workflow instead of failing
+            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+        )
+    except WorkflowAlreadyStartedError:
+        # Workflow completed before, return cached result
+        handle = client.get_workflow_handle(workflow_id)
+    
+    return await handle.result()
+```
+
+**How it works**:
+1. **Workflow ID = hash of request** — Identical inputs produce identical workflow IDs
+2. **`REJECT_DUPLICATE`** — Temporal rejects starting a new workflow if one with that ID already completed
+3. **Catch and fetch** — When rejected, get the existing handle and return its stored result
+4. **Retention** — Results persist in Temporal's history (default: 7 days, configurable per namespace)
+
+**Use cases**: API endpoints that should cache expensive LLM calls, idempotent webhooks, deduplication of user requests.
+
+### 5. Error Handling with Dead-Letter Queue
+
+```python
+from temporalio.exceptions import ActivityError
+
+def _extract_error_message(exc: Exception) -> str:
+    """Extract detailed error message from Temporal exceptions."""
+    if isinstance(exc, ActivityError):
+        # Temporal wraps the actual error; extract the cause
+        if exc.cause:
+            return str(exc.cause)
+    return str(exc)
+
 @workflow.defn
 class RobustWorkflow:
     @workflow.run
@@ -208,7 +324,7 @@ class RobustWorkflow:
                     args=[task.task_id],
                     schedule_to_close_timeout=timedelta(seconds=30),
                     retry_policy=RetryPolicy(
-                        maximum_attempts=3,
+                        max_attempts=3,
                         initial_interval=timedelta(seconds=1),
                         backoff_coefficient=2.0,
                     ),
@@ -216,11 +332,15 @@ class RobustWorkflow:
                 results[task.task_id] = result
             except Exception as e:
                 # Max retries exhausted, move to dead-letter
+                # Extract actual error cause instead of generic "Activity task failed"
+                error_msg = _extract_error_message(e)
                 dead_letter.append(task.task_id)
-                results[task.task_id] = f"FAILED: {e}"
+                results[task.task_id] = f"FAILED: {error_msg}"
         
         return results
 ```
+
+**Note**: By default, Temporal wraps activity errors. Use `_extract_error_message()` to unwrap and show the actual cause (e.g., "invalid x-api-key", "429 Too Many Requests") instead of generic "Activity task failed".
 
 ## Testing Approach
 
@@ -268,7 +388,12 @@ See `reference/testing-strategies.md` for comprehensive testing patterns.
 | "Activity timed out" | Increase timeout: `schedule_to_close_timeout=timedelta(seconds=120)` |
 | "Task queue not being polled" | Ensure worker is running with correct queue name |
 | "Workflow determinism error" | Move non-deterministic code (random, datetime) to activities |
+| "No module named 'annotated_types'" | Remove Pydantic from workflows; validate in activities only |
 | "Circular dependency detected" | Check task dependencies for cycles |
+| "Extra inputs are not permitted" | Add missing env vars to your pydantic-settings `Settings` class |
+| `WorkflowAlreadyStartedError` import fails | Import from `temporalio.exceptions`, not `temporalio.client` |
+| API hangs but Temporal UI shows success | Wrong API endpoint path; check route prefixes match |
+| Second request returns 500 | Handle `WorkflowAlreadyStartedError` to return cached results (see Pattern 4) |
 
 See `reference/troubleshooting.md` for detailed diagnosis.
 
